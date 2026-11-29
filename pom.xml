@@ -166,6 +166,23 @@
                 </executions>
             </plugin>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-pmd-plugin</artifactId>
+                <version>3.26.0</version>
+                <configuration>
+                    <rulesets>
+                        <ruleset>${pmdRuleset}</ruleset>
+                    </rulesets>
+                    <excludes>
+                        <exclude>**/PasswordUtils.java</exclude>
+                    </excludes>
+                    <targetJdk>17</targetJdk>
+                    <format>xml</format>
+                    <linkXRef>false</linkXRef>
+                    <minimumPriority>5</minimumPriority>
+                </configuration>
+            </plugin>
+            <plugin>
                 <groupId>org.openjfx</groupId>
                 <artifactId>javafx-maven-plugin</artifactId>
                 <version>0.0.8</version>
