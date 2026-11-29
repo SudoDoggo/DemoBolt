@@ -9,6 +9,7 @@ import jakarta.persistence.EntityManagerFactory;
 import javafx.event.ActionEvent;
 import javafx.fxml.FXMLLoader;
 import javafx.fxml.Initializable;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
@@ -19,8 +20,11 @@ import java.io.IOException;
 import java.net.URL;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.List;
+import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 public class UserForm implements Initializable {
     //<editor-fold desc="RadioButtons">
@@ -97,80 +101,116 @@ public class UserForm implements Initializable {
     }
 
     public void createNewUser(){
+        if (!isCommonDataValid()) {
+            return;
+        }
+        if (restaurantRadio.isSelected() && !isRestaurantDataValid()) {
+            return;
+        }
+        // Hash the password before saving
+        String hashedPassword = PasswordUtils.hashPassword(passwordField.getText());
+        buildSelectedUser(hashedPassword).ifPresent(genericHibernate::create);
+        showSuccessAndReturnToLogin();
+    }
+
+    private boolean isCommonDataValid() {
         if (loginField.getText().isEmpty() || passwordField.getText().isEmpty()) {
             FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Data", "Login or Password Missing", "Please fill in all login and password fields.");
-            return;
+            return false;
         }
         if (!isStrongPassword(passwordField.getText())) {
             FxUtils.generateAlert(Alert.AlertType.ERROR, "Weak password",
                     "Password does not meet requirements",
                     "Use 8–64 characters with at least 1 uppercase, 1 lowercase, 1 digit, and 1 symbol. No spaces.");
-            return;
+            return false;
         }
         if (nameField.getText().isEmpty() || surnameField.getText().isEmpty()) {
             FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Data", "Name or Surname Missing", "Please fill in all required personal information.");
-            return;
+            return false;
         }
-        // Hash the password before saving
-        String hashedPassword = PasswordUtils.hashPassword(passwordField.getText());
-        
-        if(userRadio.isSelected()){
-            User user = new User(loginField.getText(),
-                    hashedPassword,
-                    nameField.getText(),
-                    surnameField.getText(),
-                    phoneNumberField.getText(),
-                    LocalDateTime.now());
-            genericHibernate.create(user);
-        } else if(restaurantRadio.isSelected()){
-            if (resName.getText().isEmpty() || resDesc.getText().isEmpty() || resAddress.getText().isEmpty() ||
-                    resPhone.getText().isEmpty() || resEmail.getText().isEmpty() || resCuisineType.getValue() == null ||
-                    resDeliFee.getText().isEmpty() || resOpeningTime.getText().isEmpty() || resClosingTime.getText().isEmpty()) {
-                FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Data", "Incomplete Restaurant Info", "Please fill in all restaurant fields.");
-                return;
-            }
-            Restaurant restaurant = new Restaurant(loginField.getText(),
-                    hashedPassword,
-                    nameField.getText(),
-                    surnameField.getText(),
-                    resPhone.getText(),
-                    LocalDateTime.now(),
-                    resAddress.getText(),
-                    resName.getText(),
-                    resDesc.getText(),
-                    resEmail.getText(),
-                    resCuisineType.getValue(),
-                    LocalTime.parse(resOpeningTime.getText()),
-                    LocalTime.parse(resClosingTime.getText()),
-                    Double.parseDouble(resDeliFee.getText()));
-            genericHibernate.create(restaurant);
-        } else if(clientRadio.isSelected()){
-            BasicUser basicUser = new BasicUser(loginField.getText(),
-                    hashedPassword,
-                    nameField.getText(),
-                    surnameField.getText(),
-                    phoneNumberField.getText(),
-                    clientAddress.getText());
-            genericHibernate.create(basicUser);
-        }else if(driverRadio.isSelected()){
-            Driver driver = new Driver(loginField.getText(),
-                    hashedPassword,
-                    nameField.getText(),
-                    surnameField.getText(),
-                    phoneNumberField.getText(),
-                    LocalDateTime.now(),
-                    driverAddress.getText(),
-                    driverLicense.getText(),
-                    driverBirthDate.getValue(),
-                    driverVehicleType.getValue(),
-                    driverVehicleInfo.getText());
-            genericHibernate.create(driver);
+        return true;
+    }
+
+    private boolean isRestaurantDataValid() {
+        boolean anyFieldEmpty = Stream.of(resName, resDesc, resAddress, resPhone, resEmail,
+                        resDeliFee, resOpeningTime, resClosingTime)
+                .anyMatch(field -> field.getText().isEmpty());
+        if (anyFieldEmpty || resCuisineType.getValue() == null) {
+            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Data", "Incomplete Restaurant Info", "Please fill in all restaurant fields.");
+            return false;
         }
-        
-        // Show success message and switch back to login form
-        FxUtils.generateAlert(Alert.AlertType.INFORMATION, "Success", "Registration Successful", 
+        return true;
+    }
+
+    private Optional<User> buildSelectedUser(String hashedPassword) {
+        if (userRadio.isSelected()) {
+            return Optional.of(buildPlainUser(hashedPassword));
+        }
+        if (restaurantRadio.isSelected()) {
+            return Optional.of(buildRestaurant(hashedPassword));
+        }
+        if (clientRadio.isSelected()) {
+            return Optional.of(buildClient(hashedPassword));
+        }
+        if (driverRadio.isSelected()) {
+            return Optional.of(buildDriver(hashedPassword));
+        }
+        return Optional.empty();
+    }
+
+    private User buildPlainUser(String hashedPassword) {
+        return new User(loginField.getText(),
+                hashedPassword,
+                nameField.getText(),
+                surnameField.getText(),
+                phoneNumberField.getText(),
+                LocalDateTime.now());
+    }
+
+    private Restaurant buildRestaurant(String hashedPassword) {
+        return new Restaurant(loginField.getText(),
+                hashedPassword,
+                nameField.getText(),
+                surnameField.getText(),
+                resPhone.getText(),
+                LocalDateTime.now(),
+                resAddress.getText(),
+                resName.getText(),
+                resDesc.getText(),
+                resEmail.getText(),
+                resCuisineType.getValue(),
+                LocalTime.parse(resOpeningTime.getText()),
+                LocalTime.parse(resClosingTime.getText()),
+                Double.parseDouble(resDeliFee.getText()));
+    }
+
+    private BasicUser buildClient(String hashedPassword) {
+        return new BasicUser(loginField.getText(),
+                hashedPassword,
+                nameField.getText(),
+                surnameField.getText(),
+                phoneNumberField.getText(),
+                clientAddress.getText());
+    }
+
+    private Driver buildDriver(String hashedPassword) {
+        return new Driver(loginField.getText(),
+                hashedPassword,
+                nameField.getText(),
+                surnameField.getText(),
+                phoneNumberField.getText(),
+                LocalDateTime.now(),
+                driverAddress.getText(),
+                driverLicense.getText(),
+                driverBirthDate.getValue(),
+                driverVehicleType.getValue(),
+                driverVehicleInfo.getText());
+    }
+
+    private void showSuccessAndReturnToLogin() {
+        FxUtils.generateAlert(Alert.AlertType.INFORMATION, "Success", "Registration Successful",
                 "User has been created successfully. You can now login.");
-        
+
         // Switch back to login form if we came from login form
         if (!isForUpdate) {
             try {
@@ -205,46 +245,27 @@ public class UserForm implements Initializable {
     }
 
     public void disableFields(){
-        boolean isUser = userRadio.isSelected();
-        boolean isRestaurant = restaurantRadio.isSelected();
-        boolean isClient = clientRadio.isSelected();
-        boolean isDriver = driverRadio.isSelected();
-
-
-        if(isUser){;
-            resPane.setDisable(true);
-            resPane.setVisible(false);
-            driverPane.setDisable(true);
-            driverPane.setVisible(false);
-            clientPane.setDisable(true);
-            clientPane.setVisible(false);
+        if (userRadio.isSelected()) {
+            showOnly(null); // plain User has no extra pane
+        } else if (restaurantRadio.isSelected()) {
+            showOnly(resPane);
+            setShown(phoneNumberField, false);
+        } else if (clientRadio.isSelected()) {
+            showOnly(clientPane);
+        } else if (driverRadio.isSelected()) {
+            showOnly(driverPane);
         }
-        else if(isRestaurant){
-            resPane.setDisable(false);
-            resPane.setVisible(true);
-            driverPane.setDisable(true);
-            driverPane.setVisible(false);
-            clientPane.setDisable(true);
-            clientPane.setVisible(false);
-            phoneNumberField.setDisable(true);
-            phoneNumberField.setVisible(false);
+    }
 
-        } else if (isClient) {
-            resPane.setDisable(true);
-            resPane.setVisible(false);
-            driverPane.setDisable(true);
-            driverPane.setVisible(false);
-            clientPane.setDisable(false);
-            clientPane.setVisible(true);
+    private void showOnly(Pane activePane) {
+        for (Pane pane : List.of(resPane, driverPane, clientPane)) {
+            setShown(pane, pane.equals(activePane));
         }
-        else if(isDriver){
-            resPane.setDisable(true);
-            resPane.setVisible(false);
-            driverPane.setDisable(false);
-            driverPane.setVisible(true);
-            clientPane.setDisable(true);
-            clientPane.setVisible(false);
-        }
+    }
+
+    private static void setShown(Node node, boolean shown) {
+        node.setDisable(!shown);
+        node.setVisible(shown);
     }
 
     public void updateUser(ActionEvent actionEvent) {
