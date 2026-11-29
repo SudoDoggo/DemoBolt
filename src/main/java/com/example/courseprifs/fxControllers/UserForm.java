@@ -9,6 +9,7 @@ import jakarta.persistence.EntityManagerFactory;
 import javafx.event.ActionEvent;
 import javafx.fxml.FXMLLoader;
 import javafx.fxml.Initializable;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
@@ -19,6 +20,7 @@ import java.io.IOException;
 import java.net.URL;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.regex.Pattern;
@@ -243,46 +245,27 @@ public class UserForm implements Initializable {
     }
 
     public void disableFields(){
-        boolean isUser = userRadio.isSelected();
-        boolean isRestaurant = restaurantRadio.isSelected();
-        boolean isClient = clientRadio.isSelected();
-        boolean isDriver = driverRadio.isSelected();
-
-
-        if(isUser){;
-            resPane.setDisable(true);
-            resPane.setVisible(false);
-            driverPane.setDisable(true);
-            driverPane.setVisible(false);
-            clientPane.setDisable(true);
-            clientPane.setVisible(false);
+        if (userRadio.isSelected()) {
+            showOnly(null); // plain User has no extra pane
+        } else if (restaurantRadio.isSelected()) {
+            showOnly(resPane);
+            setShown(phoneNumberField, false);
+        } else if (clientRadio.isSelected()) {
+            showOnly(clientPane);
+        } else if (driverRadio.isSelected()) {
+            showOnly(driverPane);
         }
-        else if(isRestaurant){
-            resPane.setDisable(false);
-            resPane.setVisible(true);
-            driverPane.setDisable(true);
-            driverPane.setVisible(false);
-            clientPane.setDisable(true);
-            clientPane.setVisible(false);
-            phoneNumberField.setDisable(true);
-            phoneNumberField.setVisible(false);
+    }
 
-        } else if (isClient) {
-            resPane.setDisable(true);
-            resPane.setVisible(false);
-            driverPane.setDisable(true);
-            driverPane.setVisible(false);
-            clientPane.setDisable(false);
-            clientPane.setVisible(true);
+    private void showOnly(Pane activePane) {
+        for (Pane pane : List.of(resPane, driverPane, clientPane)) {
+            setShown(pane, pane.equals(activePane));
         }
-        else if(isDriver){
-            resPane.setDisable(true);
-            resPane.setVisible(false);
-            driverPane.setDisable(false);
-            driverPane.setVisible(true);
-            clientPane.setDisable(true);
-            clientPane.setVisible(false);
-        }
+    }
+
+    private static void setShown(Node node, boolean shown) {
+        node.setDisable(!shown);
+        node.setVisible(shown);
     }
 
     public void updateUser(ActionEvent actionEvent) {
