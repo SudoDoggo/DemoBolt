@@ -4,6 +4,7 @@ import com.example.courseprifs.HelloApplication;
 import com.example.courseprifs.hibernateControl.CustomHibernate;
 import com.example.courseprifs.model.*;
 import com.example.courseprifs.utils.FxUtils;
+import com.example.courseprifs.utils.OrderPriceCalculator;
 import com.example.courseprifs.utils.PasswordUtils;
 import jakarta.persistence.EntityManagerFactory;
 import javafx.collections.FXCollections;
@@ -23,10 +24,16 @@ import javafx.stage.Stage;
 import java.io.IOException;
 import java.net.URL;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.ResourceBundle;
+import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 
 public class MainForm implements Initializable {
+    private static final String MISSING_INFO = "Missing Information";
+    private static final String SELECTION_REQUIRED = "Selection Required";
+
     @FXML
     public Tab userTab;
     @FXML
@@ -108,6 +115,8 @@ public class MainForm implements Initializable {
     private EntityManagerFactory entityManagerFactory;
     private CustomHibernate customHibernate;
     private User currentUser;
+    /** True while tabs are being removed, so selection changes do not reload data mid-update. */
+    private boolean adjustingTabs;
 
     @Override
     public void initialize(URL location, ResourceBundle resources) {
@@ -138,7 +147,7 @@ public class MainForm implements Initializable {
             });
         }
 
-        userTypeBox.getItems().addAll("All users", "User", "BasicUser", "Restaurant", "Driver");
+        userTypeBox.getItems().addAll(CustomHibernate.ALL_USERS, "User", "BasicUser", "Restaurant", "Driver");
         passCol.setCellFactory(TextFieldTableCell.forTableColumn());
         passCol.setOnEditCommit(event -> {
             String newPassword = event.getNewValue();
@@ -190,21 +199,31 @@ public class MainForm implements Initializable {
         this.entityManagerFactory = entityManagerFactory;
         this.currentUser = user;
         this.customHibernate = new CustomHibernate(entityManagerFactory);
-        reloadTableData();
         setUserFormVisibility();
+        reloadTableData();
     }
 
     private void setUserFormVisibility() {
-        if (!currentUser.isAdmin()) {
-            if (currentUser instanceof Restaurant) {
-                tabsPane.getTabs().remove(userTab);
-                tabsPane.getTabs().remove(chatTab);
-                restaurantCombBox.setVisible(false);
-                priceField.setDisable(true); // Restaurant can see but not edit price
-                driverList.setDisable(true); // Restaurant can see but not change driver
+        if (currentUser == null) {
+            return;
+        }
+        // Removing the selected tab makes TabPane select another tab immediately.
+        // That fires onSelectionChanged -> reloadTableData before the other tabs are gone.
+        adjustingTabs = true;
+        try {
+            if (!currentUser.isAdmin()) {
+                if (currentUser instanceof Restaurant) {
+                    tabsPane.getTabs().remove(userTab);
+                    tabsPane.getTabs().remove(chatTab);
+                    restaurantCombBox.setVisible(false);
+                    priceField.setDisable(true); // Restaurant can see but not edit price
+                    driverList.setDisable(true); // Restaurant can see but not change driver
+                }
+            } else {
+                priceField.setDisable(false); // Admin can edit price
             }
-        } else {
-            priceField.setDisable(false); // Admin can edit price
+        } finally {
+            adjustingTabs = false;
         }
     }
 
@@ -236,6 +255,10 @@ public class MainForm implements Initializable {
     }
     
     public void reloadTableData() {
+        // Fires while FXML is still loading tabs, before LoginForm calls setData().
+        if (adjustingTabs || customHibernate == null || currentUser == null) {
+            return;
+        }
         if (userTab.isSelected()) {
             List<User> users = customHibernate.getAllRecords(User.class);
             loadUserTable(users);
@@ -243,7 +266,9 @@ public class MainForm implements Initializable {
             reloadManagementTab();
             clearAllOrderFields();
             List<FoodOrder> foodOrders = getFoodOrders();
-            ordersList.getItems().addAll(foodOrders);
+            if (foodOrders != null) {
+                ordersList.getItems().addAll(foodOrders);
+            }
             List<BasicUser> allbasicUser = customHibernate.getAllRecords(BasicUser.class).stream()
                     .filter(u -> u.getClass() == BasicUser.class)
                     .toList();
@@ -358,7 +383,7 @@ public class MainForm implements Initializable {
         } else if (currentUser.isAdmin()) {
             return customHibernate.getAllFoodOrdersWithItems();
         }
-        return null;
+        return List.of();
     }
 
     public static boolean isNumeric(String str) {
@@ -370,47 +395,62 @@ public class MainForm implements Initializable {
         }
     }
 
+    private static boolean isBlank(String text) {
+        return text == null || text.trim().isEmpty();
+    }
+
+    private static void warn(String title, String header, String message) {
+        FxUtils.generateAlert(Alert.AlertType.WARNING, title, header, message);
+    }
+
+    private static void info(String header, String message) {
+        FxUtils.generateAlert(Alert.AlertType.INFORMATION, "Success", header, message);
+    }
+
+    private static void warnRestaurantRequired() {
+        warn(MISSING_INFO, "Restaurant is required", "Please select a restaurant.");
+    }
+
+    /** Pažymi pirmą ComboBox elementą, atitinkantį sąlygą; jei tokio nėra – pasirinkimas nekeičiamas. */
+    private static <T> void selectFirst(ComboBox<T> box, Predicate<T> condition) {
+        box.getItems().stream()
+                .filter(condition)
+                .findFirst()
+                .ifPresent(item -> box.getSelectionModel().select(item));
+    }
+
+    /** Pirmo elemento su nurodytu ID indeksas (null elementai praleidžiami) arba -1. */
+    private static <T> int indexOfId(List<T> items, ToIntFunction<T> idOf, int id) {
+        for (int i = 0; i < items.size(); i++) {
+            T item = items.get(i);
+            if (item != null && idOf.applyAsInt(item) == id) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     public void createOrder() {
-        // Validate required fields
-        if (titleField.getText() == null || titleField.getText().trim().isEmpty()) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Order title is required", "Please enter an order title.");
+        if (isBlank(titleField.getText())) {
+            warn(MISSING_INFO, "Order title is required", "Please enter an order title.");
             return;
         }
-        
         if (clientList.getValue() == null) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Client is required", "Please select a client.");
+            warn(MISSING_INFO, "Client is required", "Please select a client.");
             return;
         }
-        
-        List<Cuisine> selectedCuisines = new java.util.ArrayList<>(foodList.getSelectionModel().getSelectedItems());
+        List<Cuisine> selectedCuisines = selectedFood();
         if (selectedCuisines.isEmpty()) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "No items selected", "Please select at least one cuisine item.");
+            warn(MISSING_INFO, "No items selected", "Please select at least one cuisine item.");
             return;
         }
-        
-        Restaurant restaurant;
-        if (currentUser instanceof Restaurant) {
-            restaurant = (Restaurant) currentUser;
-        } else {
-            restaurant = restaurantCombBox.getValue();
-            if (restaurant == null) {
-                FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Restaurant is required", "Please select a restaurant.");
-                return;
-            }
+        Restaurant restaurant = orderRestaurant();
+        if (restaurant == null) {
+            warnRestaurantRequired();
+            return;
         }
-        
-        // Calculate price: sum selected cuisine prices + delivery fee
-        double totalPrice = 0.0;
-        for (Cuisine cuisine : selectedCuisines) {
-            if (cuisine.getPrice() != null) {
-                totalPrice += cuisine.getPrice();
-            }
-        }
-        // Add restaurant delivery fee
-        if (restaurant != null) {
-            totalPrice += restaurant.getDeliveryFee();
-        }
-        
+
+        double totalPrice = OrderPriceCalculator.calculate(selectedCuisines, restaurant);
         FoodOrder foodOrder = new FoodOrder(titleField.getText(), totalPrice, clientList.getValue(), selectedCuisines, restaurant, LocalDate.now(), LocalDate.now());
         customHibernate.create(foodOrder);
         
@@ -422,49 +462,26 @@ public class MainForm implements Initializable {
         
         fillOrderLists();
         
-        // Show success message
-        FxUtils.generateAlert(Alert.AlertType.INFORMATION, "Success", "Order Created Successfully", 
-                "Order \"" + foodOrder.getName() + "\" has been created successfully.");
+        info("Order Created Successfully", "Order \"" + foodOrder.getName() + "\" has been created successfully.");
     }
 
     public void updateOrder() {
         FoodOrder foodOrder = ordersList.getSelectionModel().getSelectedItem();
         if (foodOrder == null) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Selection Required", "No order selected", "Please select an order to update.");
+            warn(SELECTION_REQUIRED, "No order selected", "Please select an order to update.");
             return;
         }
-        
-        Restaurant restaurant;
-        if (currentUser instanceof Restaurant) {
-            restaurant = (Restaurant) currentUser;
-        } else {
-            restaurant = restaurantCombBox.getSelectionModel().getSelectedItem();
-        }
-        
+        Restaurant restaurant = orderRestaurant();
         if (restaurant == null) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Restaurant is required", "Please select a restaurant.");
+            warnRestaurantRequired();
             return;
         }
-        
+
         foodOrder.setRestaurant(restaurant);
         foodOrder.setName(titleField.getText());
-        
-        // Calculate price: sum selected cuisine prices + delivery fee
-        List<Cuisine> selectedCuisines = new java.util.ArrayList<>(foodList.getSelectionModel().getSelectedItems());
+        List<Cuisine> selectedCuisines = selectedFood();
         if (!selectedCuisines.isEmpty()) {
-            double totalPrice = 0.0;
-            // Sum selected cuisine prices
-            for (Cuisine cuisine : selectedCuisines) {
-                if (cuisine.getPrice() != null) {
-                    totalPrice += cuisine.getPrice();
-                }
-            }
-            // Add restaurant delivery fee
-            if (restaurant != null) {
-                totalPrice += restaurant.getDeliveryFee();
-            }
-            foodOrder.setPrice(totalPrice);
-            // Update cuisine list
+            foodOrder.setPrice(OrderPriceCalculator.calculate(selectedCuisines, restaurant));
             foodOrder.setCuisineList(selectedCuisines);
         } else if (isNumeric(priceField.getText())) {
             // If no cuisines selected but price field has value, use it
@@ -478,12 +495,20 @@ public class MainForm implements Initializable {
         customHibernate.update(foodOrder);
         fillOrderLists();
         
-        // Reload the updated order info
         loadOrderInfo();
-        
-        // Show success message
-        FxUtils.generateAlert(Alert.AlertType.INFORMATION, "Success", "Order Updated Successfully", 
-                "Order \"" + foodOrder.getName() + "\" has been updated successfully.");
+        info("Order Updated Successfully", "Order \"" + foodOrder.getName() + "\" has been updated successfully.");
+    }
+
+    /** Restoranas, kuriam kuriamas / keičiamas užsakymas: prisijungęs restoranas arba pasirinktas ComboBox. */
+    private Restaurant orderRestaurant() {
+        if (currentUser instanceof Restaurant restaurant) {
+            return restaurant;
+        }
+        return restaurantCombBox.getValue();
+    }
+
+    private List<Cuisine> selectedFood() {
+        return new ArrayList<>(foodList.getSelectionModel().getSelectedItems());
     }
 
     public void deleteOrder() {
@@ -516,92 +541,79 @@ public class MainForm implements Initializable {
 
     public void loadOrderInfo() {
         FoodOrder selectedOrder = ordersList.getSelectionModel().getSelectedItem();
-        
         if (selectedOrder == null) {
-            clientList.getSelectionModel().clearSelection();
+            clearOrderForm();
+        } else {
+            fillOrderForm(selectedOrder);
+            // Užsakymas perkraunamas su patiekalais (cuisineList yra LAZY)
+            showOrderItems(customHibernate.getFoodOrderWithItems(selectedOrder.getId()));
+        }
+        disableFoodOrderFields();
+    }
+
+    private void clearOrderForm() {
+        clientList.getSelectionModel().clearSelection();
+        driverList.getSelectionModel().clearSelection();
+        titleField.clear();
+        priceField.clear();
+        orderStatusComboBox.getSelectionModel().clearSelection();
+        orderItems.getItems().clear();
+        if (currentUser.isAdmin()) {
+            restaurantCombBox.getSelectionModel().clearSelection();
+        }
+    }
+
+    private void fillOrderForm(FoodOrder order) {
+        selectFirst(clientList, c -> c.getId() == order.getBuyer().getId());
+        titleField.setText(order.getName());
+        priceField.setText(String.valueOf(order.getPrice()));
+        if (currentUser.isAdmin()) {
+            selectFirst(restaurantCombBox, r -> r.getId() == order.getRestaurant().getId());
+        }
+        selectFirst(orderStatusComboBox, s -> s == order.getOrderStatus());
+        if (order.getDriver() == null) {
             driverList.getSelectionModel().clearSelection();
-            titleField.clear();
-            priceField.clear();
-            orderStatusComboBox.getSelectionModel().clearSelection();
-            orderItems.getItems().clear();
-            if (currentUser.isAdmin()) {
-                restaurantCombBox.getSelectionModel().clearSelection();
-            }
-            disableFoodOrderFields();
+        } else {
+            selectFirst(driverList, d -> d.getId() == order.getDriver().getId());
+        }
+    }
+
+    private void showOrderItems(FoodOrder orderWithItems) {
+        List<Cuisine> items = orderWithItems == null || orderWithItems.getCuisineList() == null
+                ? List.of()
+                : orderWithItems.getCuisineList();
+        orderItems.getItems().setAll(items);
+        if (orderWithItems != null) {
+            ensureRestaurantMenuLoaded(orderWithItems.getRestaurant());
+        }
+        selectInFoodList(items);
+    }
+
+    /** Admin atveju pažymi užsakymo restoraną ir įkelia jo meniu, jei pažymėtas kitas restoranas. */
+    private void ensureRestaurantMenuLoaded(Restaurant orderRestaurant) {
+        if (orderRestaurant == null || !currentUser.isAdmin()) {
             return;
         }
-        
-        clientList.getItems().stream()
-                .filter(c -> c.getId() == selectedOrder.getBuyer().getId())
-                .findFirst()
-                .ifPresent(u -> clientList.getSelectionModel().select(u));
-
-        titleField.setText(selectedOrder.getName());
-        priceField.setText(String.valueOf(selectedOrder.getPrice()));
-        if (currentUser.isAdmin()) {
-            restaurantCombBox.getItems().stream()
-                    .filter(r -> r.getId() == selectedOrder.getRestaurant().getId())
-                    .findFirst()
-                    .ifPresent(u -> restaurantCombBox.getSelectionModel().select(u));
+        Restaurant shown = restaurantCombBox.getValue();
+        if (shown != null && shown.getId() == orderRestaurant.getId()) {
+            return;
         }
-        orderStatusComboBox.getItems().stream()
-                .filter(o -> o == selectedOrder.getOrderStatus())
-                .findFirst()
-                .ifPresent(o -> orderStatusComboBox.getSelectionModel().select(o));
-
-        // Select driver if order has one assigned
-        if (selectedOrder.getDriver() != null) {
-            driverList.getItems().stream()
-                    .filter(d -> d.getId() == selectedOrder.getDriver().getId())
-                    .findFirst()
-                    .ifPresent(d -> driverList.getSelectionModel().select(d));
-        } else {
-            driverList.getSelectionModel().clearSelection();
+        int index = indexOfId(restaurantCombBox.getItems(), Restaurant::getId, orderRestaurant.getId());
+        if (index >= 0) {
+            restaurantCombBox.getSelectionModel().select(index);
+            loadRestaurantInfo();
         }
+    }
 
-        // Reload the order from database with cuisineList eagerly loaded (lazy loading issue)
-        FoodOrder orderWithItems = customHibernate.getFoodOrderWithItems(selectedOrder.getId());
-        orderItems.getItems().clear();
-        if (orderWithItems != null && orderWithItems.getCuisineList() != null) {
-            orderItems.getItems().addAll(orderWithItems.getCuisineList());
-        }
-        
-        // Select the cuisines in foodList that are part of this order
-        // Also reload the restaurant menu if needed to ensure cuisines are available
-        if (orderWithItems != null && orderWithItems.getRestaurant() != null) {
-            Restaurant orderRestaurant = orderWithItems.getRestaurant();
-            // Make sure the restaurant's menu is loaded in foodList
-            if (currentUser.isAdmin()) {
-                // For admin, ensure the restaurant is selected and menu is loaded
-                if (restaurantCombBox.getValue() == null || restaurantCombBox.getValue().getId() != orderRestaurant.getId()) {
-                    restaurantCombBox.getItems().stream()
-                            .filter(r -> r.getId() == orderRestaurant.getId())
-                            .findFirst()
-                            .ifPresent(r -> {
-                                restaurantCombBox.getSelectionModel().select(r);
-                                loadRestaurantInfo();
-                            });
-                }
+    /** Pažymi foodList patiekalus pagal ID (užsakymo ir meniu objektai gali būti skirtingi egzemplioriai). */
+    private void selectInFoodList(List<Cuisine> cuisines) {
+        foodList.getSelectionModel().clearSelection();
+        for (Cuisine cuisine : cuisines) {
+            int index = indexOfId(foodList.getItems(), Cuisine::getId, cuisine.getId());
+            if (index >= 0) {
+                foodList.getSelectionModel().select(index);
             }
         }
-        
-        if (orderWithItems != null && orderWithItems.getCuisineList() != null && !orderWithItems.getCuisineList().isEmpty()) {
-            foodList.getSelectionModel().clearSelection();
-            // Match by ID since objects might be different instances
-            for (Cuisine orderCuisine : orderWithItems.getCuisineList()) {
-                for (int i = 0; i < foodList.getItems().size(); i++) {
-                    Cuisine foodListCuisine = foodList.getItems().get(i);
-                    if (foodListCuisine != null && foodListCuisine.getId() == orderCuisine.getId()) {
-                        foodList.getSelectionModel().select(i);
-                        break;
-                    }
-                }
-            }
-        } else {
-            foodList.getSelectionModel().clearSelection();
-        }
-        
-        disableFoodOrderFields();
     }
 
     private void disableFoodOrderFields() {
@@ -640,12 +652,7 @@ public class MainForm implements Initializable {
         foodList.getItems().clear();
         foodList.getSelectionModel().clearSelection();
         priceField.clear();
-        Restaurant restaurant;
-        if (currentUser instanceof Restaurant) {
-            restaurant = (Restaurant) currentUser;
-        } else {
-            restaurant = restaurantCombBox.getSelectionModel().getSelectedItem();
-        }
+        Restaurant restaurant = orderRestaurant();
         if (restaurant != null) {
             foodList.getItems().addAll(customHibernate.getRestaurantCuisine(restaurant));
             // Filter orders list to show only this restaurant's orders
@@ -660,33 +667,7 @@ public class MainForm implements Initializable {
     }
     
     private void calculateTotalPrice() {
-        if (foodList == null || priceField == null) {
-            return;
-        }
-        
-        // Get the current restaurant
-        Restaurant restaurant = null;
-        if (currentUser instanceof Restaurant) {
-            restaurant = (Restaurant) currentUser;
-        } else if (restaurantCombBox != null && restaurantCombBox.getValue() != null) {
-            restaurant = restaurantCombBox.getValue();
-        }
-        
-        List<Cuisine> selectedCuisines = new java.util.ArrayList<>(foodList.getSelectionModel().getSelectedItems());
-        double totalPrice = 0.0;
-        
-        // Sum selected cuisine prices
-        for (Cuisine cuisine : selectedCuisines) {
-            if (cuisine != null && cuisine.getPrice() != null) {
-                totalPrice += cuisine.getPrice();
-            }
-        }
-        
-        // Add restaurant delivery fee
-        if (restaurant != null) {
-            totalPrice += restaurant.getDeliveryFee();
-        }
-        
+        double totalPrice = OrderPriceCalculator.calculate(selectedFood(), orderRestaurant());
         if (totalPrice > 0.0) {
             priceField.setText(String.format("%.2f", totalPrice));
         } else {
@@ -732,93 +713,69 @@ public class MainForm implements Initializable {
 
     //<editor-fold desc="Cuisine Tab Functionality">
     public void createNewMenuItem() {
-        // Validate required fields
-        if (titleCuisineField.getText() == null || titleCuisineField.getText().trim().isEmpty()) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Cuisine name is required", "Please enter a cuisine name.");
+        if (!isCuisineFormValid()) {
             return;
         }
-        
-        if (cuisinePriceField.getText() == null || cuisinePriceField.getText().trim().isEmpty()) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Price is required", "Please enter a price.");
-            return;
-        }
-        
-        if (!isNumeric(cuisinePriceField.getText())) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Invalid Price", "Price must be a number", "Please enter a valid numeric price.");
-            return;
-        }
-        
-        if (restaurantList.getSelectionModel().getSelectedItem() == null) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Restaurant is required", "Please select a restaurant.");
-            return;
-        }
-        
-        Cuisine cuisine = new Cuisine(titleCuisineField.getText(), ingredientsField.getText(), Double.parseDouble(cuisinePriceField.getText()), isDeadly.isSelected(), isVegan.isSelected(), restaurantList.getSelectionModel().getSelectedItem());
+        Cuisine cuisine = new Cuisine();
+        applyCuisineForm(cuisine);
         customHibernate.create(cuisine);
-        
-        String cuisineName = cuisine.getName();
         loadRestaurantMenu();
-        
-        // Clear fields after creating
         clearCuisineFields();
-        if (cuisineList != null) {
-            cuisineList.getSelectionModel().clearSelection();
-        }
-        
-        // Show success message
-        FxUtils.generateAlert(Alert.AlertType.INFORMATION, "Success", "Menu Item Created Successfully", 
-                "Menu item \"" + cuisineName + "\" has been created successfully.");
+        cuisineList.getSelectionModel().clearSelection();
+        info("Menu Item Created Successfully", "Menu item \"" + cuisine.getName() + "\" has been created successfully.");
     }
-    
+
     public void updateMenuItem(ActionEvent actionEvent) {
         Cuisine cuisine = cuisineList.getSelectionModel().getSelectedItem();
         if (cuisine == null) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Selection Required", "No menu item selected", 
-                    "Please select a menu item to update.");
+            warn(SELECTION_REQUIRED, "No menu item selected", "Please select a menu item to update.");
             return;
         }
-        
-        // Validate required fields
-        if (titleCuisineField.getText() == null || titleCuisineField.getText().trim().isEmpty()) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Cuisine name is required", "Please enter a cuisine name.");
+        if (!isCuisineFormValid()) {
             return;
         }
-        
-        if (cuisinePriceField.getText() == null || cuisinePriceField.getText().trim().isEmpty()) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Price is required", "Please enter a price.");
-            return;
-        }
-        
-        if (!isNumeric(cuisinePriceField.getText())) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Invalid Price", "Price must be a number", "Please enter a valid numeric price.");
-            return;
-        }
-        
-        if (restaurantList.getSelectionModel().getSelectedItem() == null) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Missing Information", "Restaurant is required", "Please select a restaurant.");
-            return;
-        }
-        
         String oldName = cuisine.getName();
-        cuisine.setName(titleCuisineField.getText());
-        cuisine.setIngredients(ingredientsField.getText());
-        cuisine.setRestaurant(restaurantList.getSelectionModel().getSelectedItem());
-        cuisine.setPrice(Double.valueOf(cuisinePriceField.getText()));
-        cuisine.setVegan(isVegan.isSelected());
-        cuisine.setSpicy(isDeadly.isSelected());
+        applyCuisineForm(cuisine);
         customHibernate.update(cuisine);
         loadRestaurantMenu();
-        
-        // Show success message
-        FxUtils.generateAlert(Alert.AlertType.INFORMATION, "Success", "Menu Item Updated Successfully", 
-                "Menu item \"" + oldName + "\" has been updated successfully.");
+        info("Menu Item Updated Successfully", "Menu item \"" + oldName + "\" has been updated successfully.");
     }
-    
+
+    /** Bendra patiekalo formos validacija (anksčiau dubliuota createNewMenuItem ir updateMenuItem). */
+    private boolean isCuisineFormValid() {
+        if (isBlank(titleCuisineField.getText())) {
+            warn(MISSING_INFO, "Cuisine name is required", "Please enter a cuisine name.");
+            return false;
+        }
+        if (isBlank(cuisinePriceField.getText())) {
+            warn(MISSING_INFO, "Price is required", "Please enter a price.");
+            return false;
+        }
+        if (!isNumeric(cuisinePriceField.getText())) {
+            warn("Invalid Price", "Price must be a number", "Please enter a valid numeric price.");
+            return false;
+        }
+        if (restaurantList.getSelectionModel().getSelectedItem() == null) {
+            warnRestaurantRequired();
+            return false;
+        }
+        return true;
+    }
+
+    /** Perkelia formos reikšmes į patiekalą. Kviečiama tik po sėkmingos validacijos. */
+    private void applyCuisineForm(Cuisine cuisine) {
+        cuisine.setName(titleCuisineField.getText());
+        cuisine.setIngredients(ingredientsField.getText());
+        cuisine.setPrice(Double.valueOf(cuisinePriceField.getText()));
+        cuisine.setSpicy(isDeadly.isSelected());
+        cuisine.setVegan(isVegan.isSelected());
+        cuisine.setRestaurant(restaurantList.getSelectionModel().getSelectedItem());
+    }
+
     public void deleteMenuItem(ActionEvent actionEvent) {
         Cuisine selectedCuisine = cuisineList.getSelectionModel().getSelectedItem();
         if (selectedCuisine == null) {
-            FxUtils.generateAlert(Alert.AlertType.WARNING, "Selection Required", "No menu item selected", 
-                    "Please select a menu item to delete.");
+            warn(SELECTION_REQUIRED, "No menu item selected", "Please select a menu item to delete.");
             return;
         }
         
@@ -860,13 +817,10 @@ public class MainForm implements Initializable {
         isVegan.setSelected(cuisine.isVegan());
         
         // Select the restaurant in the restaurantList
-        if (cuisine.getRestaurant() != null && restaurantList != null) {
-            for (int i = 0; i < restaurantList.getItems().size(); i++) {
-                Restaurant restaurant = restaurantList.getItems().get(i);
-                if (restaurant != null && restaurant.getId() == cuisine.getRestaurant().getId()) {
-                    restaurantList.getSelectionModel().select(i);
-                    break;
-                }
+        if (cuisine.getRestaurant() != null) {
+            int index = indexOfId(restaurantList.getItems(), Restaurant::getId, cuisine.getRestaurant().getId());
+            if (index >= 0) {
+                restaurantList.getSelectionModel().select(index);
             }
         }
     }
@@ -876,38 +830,81 @@ public class MainForm implements Initializable {
     //<editor-fold desc="ChatControl">
     public void loadChatMessages() {
         chatMessages.getItems().clear();
-        chatMessages.getItems().addAll(customHibernate.getReviewsByChatId(allChats.getSelectionModel().getSelectedItem().getId()));
+        Chat chat = selectedChat();
+        if (chat != null) {
+            chatMessages.getItems().addAll(customHibernate.getReviewsByChatId(chat.getId()));
+        }
     }
+
     public void deleteChat() {
-        FoodOrder foodOrder = customHibernate.getFoodOrderByChatId(allChats.getSelectionModel().getSelectedItem().getId());
-        foodOrder.setChat(null);
-        customHibernate.update(foodOrder);
-        customHibernate.delete(Chat.class, allChats.getSelectionModel().getSelectedItem().getId());
-        allChats.getItems().clear();
-        allChats.getItems().addAll(customHibernate.getAllRecords(Chat.class));
+        Chat chat = selectedChat();
+        if (chat == null) {
+            warnNoChatSelected();
+            return;
+        }
+        FoodOrder foodOrder = customHibernate.getFoodOrderByChatId(chat.getId());
+        if (foodOrder != null) {
+            foodOrder.setChat(null);
+            customHibernate.update(foodOrder);
+        }
+        customHibernate.delete(Chat.class, chat.getId());
+        allChats.getItems().setAll(customHibernate.getAllRecords(Chat.class));
         chatMessages.getItems().clear();
+    }
+
+    private Chat selectedChat() {
+        return allChats.getSelectionModel().getSelectedItem();
+    }
+
+    private static void warnNoChatSelected() {
+        warn(SELECTION_REQUIRED, "No chat selected", "Please select a chat first.");
     }
     //</editor-fold>
     //<editor-fold desc="MessageControl">
     public void loadMessageInText() {
-        messageText.clear();
-        messageText.setText(chatMessages.getSelectionModel().getSelectedItem().getReviewText());
+        Review message = selectedMessage();
+        messageText.setText(message == null ? "" : message.getReviewText());
     }
+
     public void deleteMessage() {
-        customHibernate.delete(Review.class, chatMessages.getSelectionModel().getSelectedItem().getId());
+        Review message = selectedMessage();
+        if (message == null) {
+            warnNoMessageSelected();
+            return;
+        }
+        customHibernate.delete(Review.class, message.getId());
         loadChatMessages();
     }
+
     public void updateMessage() {
-        chatMessages.getSelectionModel().getSelectedItem().setReviewText(messageText.getText());
-        customHibernate.update(chatMessages.getSelectionModel().getSelectedItem());
+        Review message = selectedMessage();
+        if (message == null) {
+            warnNoMessageSelected();
+            return;
+        }
+        message.setReviewText(messageText.getText());
+        customHibernate.update(message);
         loadChatMessages();
     }
+
     public void createMessage(ActionEvent actionEvent) {
-        Review message = new Review(messageText.getText(), LocalDate.now(), currentUser,
-                (customHibernate.getFoodOrderByChatId(allChats.getSelectionModel().getSelectedItem().getId())).getBuyer(),
-                allChats.getSelectionModel().getSelectedItem());
-        customHibernate.create(message);
+        Chat chat = selectedChat();
+        if (chat == null) {
+            warnNoChatSelected();
+            return;
+        }
+        FoodOrder order = customHibernate.getFoodOrderByChatId(chat.getId());
+        BasicUser buyer = order == null ? null : order.getBuyer();
+        customHibernate.create(new Review(messageText.getText(), LocalDate.now(), currentUser, buyer, chat));
         loadChatMessages();
+    }
+
+    private Review selectedMessage() {
+        return chatMessages.getSelectionModel().getSelectedItem();
+    }
+
+    private static void warnNoMessageSelected() {
+        warn(SELECTION_REQUIRED, "No message selected", "Please select a message first.");
     }
     //</editor-fold>
     //</editor-fold>
